@@ -1,0 +1,8 @@
+[
+  {"id":"codex:1","service":"Codex","bucket":0,"relay":false,"input":100,"output":50},
+  {"id":"codex:1","service":"Codex","bucket":0,"relay":false,"input":100,"output":50},
+  {"id":"codex:2","service":"Codex","bucket":1,"relay":true,"input":30,"output":10},
+  {"id":"claude:1","service":"Claude","bucket":1,"relay":false,"input":15,"output":5},
+  {"id":"ag:1","service":"Antigravity","bucket":2,"relay":false,"input":30,"output":10},
+  {"id":"ag:2","service":"Antigravity","bucket":1,"relay":false,"input":-1,"output":10}
+]

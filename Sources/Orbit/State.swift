@@ -26,8 +26,51 @@ extension Service {
     @Published var look = Look.load() { didSet { look.save() } }
     @Published var accounts: [Account] = []
     @Published var section = "账号总览"
-    @Published var routing = LocalStore.load("routes.json", fallback: Routing()) {
-        didSet { do { try LocalStore.save(routing, "routes.json") } catch { message = "配置保存失败" } }
+    @Published private(set) var routing = Routing()
+    @Published private(set) var routeError: String?
+    private let routeStore = RouteStore(file: LocalStore.dir.appendingPathComponent("routes.json"))
+
+    init() { reloadRoutes() }
+
+    func reloadRoutes() {
+        do {
+            routing = try routeStore.load()
+            routeError = nil
+        } catch {
+            routeError = error.localizedDescription
+        }
+    }
+
+    func saveRoutes(_ next: Routing, key: String? = nil) throws {
+        if let routeError { throw HubError(routeError) }
+        let notice = try routeStore.save(
+            next, replacing: routing, key: key,
+            insert: ChannelVault.put, remove: ChannelVault.remove)
+        routing = next
+        if let notice { message = notice }
+    }
+
+    private func updateRoutes(_ edit: (inout Routing) throws -> Void) {
+        var next = routing
+        do {
+            try edit(&next)
+            try saveRoutes(next)
+        } catch {
+            message = error.localizedDescription
+            reloadRoutes()
+        }
+    }
+
+    func selection(for service: Service, proxy: Bool = false) -> Binding<String> {
+        Binding(
+            get: { self.routing.selection(for: service, proxy: proxy) },
+            set: { choice in
+                self.updateRoutes { try $0.select(choice, for: service, proxy: proxy) }
+            })
+    }
+
+    func resetRoutes(for service: Service? = nil) {
+        updateRoutes { $0.reset(service) }
     }
     @Published var period = 1 { didSet { aggregate() } }
     @Published var tool = 0 { didSet { aggregate() } }
@@ -422,6 +465,7 @@ enum Panel: Identifiable {
     case detail(Account)
     case change(Account)
     case settings, channel, proxy
+    case edit(Endpoint)
     case launch(Service)
     case remove(Endpoint)
     var id: String { String(describing: self) }

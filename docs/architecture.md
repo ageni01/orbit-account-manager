@@ -35,7 +35,20 @@ Orbit 使用 Swift Package Manager 管理模块和依赖。应用由 SwiftUI 与
 
 ### 渠道与进程
 
-[LaunchPlan](../Sources/OrbitCore/Profiles.swift) 校验协议、地址和参数。[LaunchTicket](../Sources/Orbit/Services/Launcher.swift) 通过一次性标识把启动请求交给终端，票据有效期为 120 秒。启动时再次核对所选渠道和代理，再按需从钥匙串读取密钥并放入目标进程环境。渠道密钥不会拼接到终端命令行。
+Orbit 通过客户端支持的参数和进程环境选择模型服务。它不启动本地转发服务，也不解析请求内容。操作示例见[渠道与代理](usage.md#渠道与代理)。
+
+1. [EndpointAddress](../Sources/OrbitCore/EndpointAddress.swift) 统一计算基础地址和预计请求路径，编辑页和启动页复用同一解析器。[Routing](../Sources/OrbitCore/Profiles.swift) 维护按工具划分的选择、重命名和恢复默认，保留旧版 `routes.json` 布局。
+2. [RouteStore](../Sources/OrbitAdapters/RouteStore.swift) 在文件锁内校验旧版本。换密钥时先以新 UUID 写入钥匙串，再原子提交元数据，失败时撤回新条目，提交完成后才清理旧条目。钥匙串操作可注入，测试使用内存替身。
+3. [SessionRoute](../Sources/OrbitCore/SessionRoute.swift) 保存不含密钥的启动快照。[LaunchTicket](../Sources/Orbit/Services/Launcher.swift) 通过一次性标识交给终端，票据有效期为 120 秒。选择目录和读取钥匙串后再次核对快照，配置变化时停止启动。
+4. [LaunchPlan](../Sources/OrbitCore/LaunchPlan.swift) 生成参数和子进程环境，清理冲突的代理与认证变量。终端助手使用 `execve` 运行 CLI，渠道密钥不进入脚本、命令行或启动票据。
+
+| 功能 | 启动设置 | 日志归类 |
+| --- | --- | --- |
+| [Codex 自定义 provider](https://developers.openai.com/codex/config-advanced/) | `-c` 设置独立的 `model_provider`、模型、`base_url`、`wire_api=responses` 等，`env_key` 指向 `ORBIT_PROVIDER_KEY` | 识别 `session_meta` 的 `orbit_<UUID>`，兼容旧的 `orbit` |
+| [Claude Code 网关](https://code.claude.com/docs/en/llm-gateway) | `ANTHROPIC_BASE_URL` 和 `ANTHROPIC_MODEL`，`ANTHROPIC_AUTH_TOKEN` 与 `ANTHROPIC_API_KEY` 二选一。使用独立的 `CLAUDE_CONFIG_DIR` 和 `--setting-sources ""` | 识别 `ClaudeProfiles/Relays/<UUID>/` 中的记录 |
+| HTTP / HTTPS 代理 | 只在所选进程的环境里设置 `HTTP_PROXY`、`HTTPS_PROXY` 及小写形式 | 代理本身不改变渠道分类 |
+
+[渠道回归测试](../Tests/Runner/RouteTests.swift) 覆盖地址规范化、启动参数、认证互斥、配置变更与密钥回退，以及中转日志识别。测试不需要真实密钥或代理。
 
 ## 其他平台
 

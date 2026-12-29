@@ -13,6 +13,14 @@ package actor NativeUsage {
     package static let shared = NativeUsage()
     package func scan(home: URL, profiles: URL, since: Date) -> [Reading] {
         let fm = FileManager.default
+        // 在 macOS 上，同一个目录可能以 /var 与 /private/var 两种形式出现。
+        // 对根目录和枚举结果都解析真实路径，不能按未解析路径的长度直接截取。
+        let relayRoot = SessionRoute.claudeRelayRoot(profiles).resolvingSymlinksInPath().pathComponents
+        func isClaudeRelayLog(_ file: URL) -> Bool {
+            let path = file.resolvingSymlinksInPath().pathComponents
+            guard path.starts(with: relayRoot), path.count > relayRoot.count + 1 else { return false }
+            return UUID(uuidString: path[relayRoot.count]) != nil
+        }
         var results: [Reading] = []
         var seen = Set<URL>()
         skipped = 0
@@ -49,8 +57,11 @@ package actor NativeUsage {
                         skipped += 1
                         continue
                     }
+                    // 只认 Orbit 独立创建的中转目录。旧日志无法确认渠道，继续归入“未归类”。
+                    let knownRelay = root == profiles && isClaudeRelayLog(file)
                     cache[file] = Cached(
-                        stamp: stamp, size: size, rows: Self.parse(bytes, service: service, fallback: fallback))
+                        stamp: stamp, size: size,
+                        rows: Self.parse(bytes, service: service, fallback: fallback, claudeRelay: knownRelay))
                 }
                 results.append(contentsOf: cache[file]?.rows ?? [])
             }
@@ -59,7 +70,9 @@ package actor NativeUsage {
         return results.filter { $0.time >= since }
     }
 
-    package static func parse(_ data: Data, service: Service, fallback: String) -> [Reading] {
+    package static func parse(_ data: Data, service: Service, fallback: String, claudeRelay: Bool = false)
+        -> [Reading]
+    {
         var rows: [Reading] = []
         var session = fallback
         var previousIn = 0
@@ -88,7 +101,7 @@ package actor NativeUsage {
                     session = p["id"] as? String ?? session
                     switch p["model_provider"] as? String {
                     case "openai": relay = false
-                    case "orbit": relay = true
+                    case let provider? where SessionRoute.isCodexRelay(provider): relay = true
                     default: relay = nil
                     }
                     continue
@@ -137,7 +150,9 @@ package actor NativeUsage {
                     i + (usage["cache_read_input_tokens"] as? Int ?? 0)
                     + (usage["cache_creation_input_tokens"] as? Int ?? 0)
                 rows.append(
-                    Reading(id: "cl:" + id, time: date, service: .claude, relay: nil, input: all, output: o))
+                    Reading(
+                        id: "cl:" + id, time: date, service: .claude, relay: claudeRelay ? true : nil, input: all,
+                        output: o))
             }
         }
         return rows

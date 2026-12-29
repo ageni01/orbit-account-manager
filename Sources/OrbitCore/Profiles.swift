@@ -1,7 +1,7 @@
 import Foundation
 
 /// 对外配置只描述允许传入工具的参数。拒绝任意命令、环境变量注入和 URL 中的密钥。
-package struct Endpoint: Codable, Identifiable {
+package struct Endpoint: Codable, Identifiable, Equatable {
     package init(
         name: String, kind: Kind, address: String, model: String, timeout: Int, retries: Int, bearer: Bool,
         effort: String
@@ -33,95 +33,165 @@ package struct Endpoint: Codable, Identifiable {
     package var retries: Int
     package var bearer: Bool
     package var effort: String
+
+    package var authentication: String {
+        kind == .responses || bearer ? "Bearer" : "x-api-key"
+    }
+
+    package func location() throws -> EndpointAddress {
+        try EndpointAddress(address, kind: kind)
+    }
+
     package func validate() throws {
-        guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-            !["工具默认", "直连"].contains(name),
-            let parts = URLComponents(string: address), let host = parts.host, !host.isEmpty,
-            ["http", "https"].contains(parts.scheme ?? ""), parts.user == nil, parts.password == nil,
-            parts.query == nil, parts.fragment == nil, parts.url != nil,
-            (5...600).contains(timeout), (0...5).contains(retries),
-            ["low", "medium", "high", "xhigh"].contains(effort),
-            !address.contains(where: { $0.isWhitespace }), !model.contains(where: { $0.isNewline })
-        else {
-            throw HubError("请检查名称、完整 URL 和参数。地址中不能包含凭据或查询字符串。")
-        }
-        if kind.proxy {
-            guard parts.scheme == kind.rawValue.lowercased(), let port = parts.port, (1...65535).contains(port),
-                parts.path == "" || parts.path == "/"
-            else { throw HubError("代理需指定匹配协议和端口，如 http://127.0.0.1:7890") }
-        } else {
-            guard parts.scheme == "https" || ["localhost", "127.0.0.1", "::1", "[::1]"].contains(host) else {
-                throw HubError("远程渠道必须使用 HTTPS")
-            }
-            guard !model.isEmpty else { throw HubError("请输入模型名称") }
-        }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, name == trimmed, name.rangeOfCharacter(from: .controlCharacters) == nil,
+            ![Routing.defaultRoute, Routing.direct].contains(name)
+        else { throw HubError("请填写可辨认的名称，不能使用“工具默认”或“直连”。") }
+        _ = try location()
+        guard !kind.proxy else { return }
+        guard !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            !model.contains(where: { $0.isWhitespace }), model.rangeOfCharacter(from: .controlCharacters) == nil
+        else { throw HubError("请填写中转站提供的模型 ID，不能包含空格或换行。") }
+        guard (5...600).contains(timeout), (0...5).contains(retries),
+            ["low", "medium", "high", "xhigh"].contains(effort)
+        else { throw HubError("请检查超时、重试次数和推理强度。") }
+    }
+
+    /// 密钥留在钥匙串。编辑模型和别名无需展示旧值，但不允许将旧密钥转发给新地址。
+    package func canReuseKey(from original: Endpoint) -> Bool {
+        guard let previous = try? original.credentialScope(), let next = try? credentialScope()
+        else { return false }
+        return previous == next
+    }
+
+    /// 与密钥一起写入钥匙串，仅包含密钥可用的目标。文件中的 ID 一致也不能替代此校验。
+    package struct CredentialScope: Codable, Equatable {
+        let base: String
+        let kind: Kind
+        let authentication: String
+    }
+
+    package func credentialScope() throws -> CredentialScope {
+        guard !kind.proxy else { throw HubError("网络代理没有中转站密钥。") }
+        return CredentialScope(base: try location().base, kind: kind, authentication: authentication)
+    }
+
+    package func verifyStoredScope(_ data: Data?) throws {
+        // 旧版保存的条目没有通用属性。保持可读，用户再次填写密钥时写入目标信息。
+        guard let data, !data.isEmpty else { return }
+        guard let stored = try? JSONDecoder().decode(CredentialScope.self, from: data),
+            try credentialScope() == stored
+        else { throw HubError("密钥与当前中转地址或认证方式不符，已停止启动。请核对地址并重新保存密钥。") }
+    }
+
+    package static func validateKey(_ key: String) throws {
+        guard !key.isEmpty, !key.contains(where: { $0.isWhitespace }),
+            key.rangeOfCharacter(from: .controlCharacters) == nil
+        else { throw HubError("请输入原始密钥，不含 Bearer 前缀、空格或换行。") }
     }
 }
 
-package struct Routing: Codable {
-    package init() {
-    }
+/// 延续旧版按服务排序的 JSON 布局。所有读写通过同一套解析与校验，避免切换了工具却复用另一家的密钥。
+package struct Routing: Codable, Equatable {
+    package static let defaultRoute = "工具默认"
+    package static let direct = "直连"
+    package init() {}
 
     package var endpoints: [Endpoint] = []
-    package var routes = Service.allCases.map { _ in "工具默认" }
-    package var proxies = Service.allCases.map { _ in "直连" }
-    package func options(_ service: Service) -> [String] {
-        ["工具默认"] + endpoints.filter { $0.kind.tool == service }.map(\.name)
-    }
-    package var nodes: [String] { ["直连"] + endpoints.filter { $0.kind.proxy }.map(\.name) }
-    package var channels: [String] { ["工具默认"] + endpoints.filter { !$0.kind.proxy }.map(\.name) }
-    package mutating func reset(_ service: Service? = nil) {
-        for (i, s) in Service.allCases.enumerated() where service == nil || service == s {
-            routes[i] = "工具默认"
-            proxies[i] = "直连"
-        }
-    }
-    package mutating func remove(_ endpoint: Endpoint) {
-        endpoints.removeAll { $0.id == endpoint.id }
-        for i in routes.indices {
-            if routes[i] == endpoint.name { routes[i] = "工具默认" }
-            if proxies[i] == endpoint.name { proxies[i] = "直连" }
-        }
-    }
-}
+    package var routes = Service.allCases.map { _ in defaultRoute }
+    package var proxies = Service.allCases.map { _ in direct }
 
-/// 生成独立进程的参数表。密钥只进入目标进程环境，绝不拼接进 shell 命令。
-package struct LaunchPlan {
-    package var arguments: [String] = []
-    package var environment: [String: String] = [:]
-    package init(service: Service, channel: Endpoint?, proxy: Endpoint?, key: String?) throws {
-        guard service != .ag else { throw HubError("当前版本不支持反重力自定义启动") }
-        if let proxy {
-            try proxy.validate()
-            guard proxy.kind.proxy else { throw HubError("代理类型错误") }
-            for k in ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"] { environment[k] = proxy.address }
+    package init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        endpoints = try values.decode([Endpoint].self, forKey: .endpoints)
+        routes = try values.decode([String].self, forKey: .routes)
+        proxies = try values.decode([String].self, forKey: .proxies)
+        try checkStructure()
+    }
+
+    package func checkStructure() throws {
+        guard routes.count == Service.allCases.count, proxies.count == Service.allCases.count,
+            Set(endpoints.map(\.name)).count == endpoints.count, Set(endpoints.map(\.id)).count == endpoints.count,
+            !endpoints.contains(where: { [Self.defaultRoute, Self.direct].contains($0.name) })
+        else { throw HubError("渠道配置不完整或名称重复，已停止加载以保护原配置。") }
+    }
+
+    package func options(_ service: Service) -> [String] {
+        [Self.defaultRoute] + endpoints.filter { $0.kind.tool == service }.map(\.name)
+    }
+    package var nodes: [String] { [Self.direct] + endpoints.filter { $0.kind.proxy }.map(\.name) }
+    package func selection(for service: Service, proxy: Bool = false) -> String {
+        let values = proxy ? proxies : routes
+        guard let index = Service.allCases.firstIndex(of: service), values.indices.contains(index) else {
+            return proxy ? Self.direct : Self.defaultRoute
         }
-        guard let channel else { return }
-        try channel.validate()
-        guard channel.kind.tool == service, let key, !key.isEmpty else { throw HubError("渠道协议或钥匙串凭据无效") }
-        if service == .claude {
-            environment[channel.bearer ? "ANTHROPIC_AUTH_TOKEN" : "ANTHROPIC_API_KEY"] = key
-            environment["ANTHROPIC_BASE_URL"] = channel.address
-            environment["ANTHROPIC_MODEL"] = channel.model
-            environment["API_TIMEOUT_MS"] = String(channel.timeout * 1000)
-        } else {
-            environment["ORBIT_PROVIDER_KEY"] = key
-            let provider = "model_providers.orbit."
-            // 字符串经 JSON 转义作为 TOML 基本字符串，模型名和 URL 不能新增配置项。
-            func quoted(_ text: String) throws -> String {
-                let encoder = JSONEncoder()
-                encoder.outputFormatting = .withoutEscapingSlashes
-                return String(decoding: try encoder.encode(text), as: UTF8.self)
+        return values[index]
+    }
+
+    package mutating func select(_ name: String, for service: Service, proxy: Bool = false) throws {
+        try checkStructure()
+        guard service != .ag, let index = Service.allCases.firstIndex(of: service),
+            (proxy ? nodes : options(service)).contains(name)
+        else { throw HubError("此配置不适用于所选工具。") }
+        if proxy { proxies[index] = name } else { routes[index] = name }
+    }
+
+    package mutating func reset(_ service: Service? = nil) {
+        for (index, item) in Service.allCases.enumerated() where service == nil || service == item {
+            if routes.indices.contains(index) { routes[index] = Self.defaultRoute }
+            if proxies.indices.contains(index) { proxies[index] = Self.direct }
+        }
+    }
+
+    /// 列表、菜单和终端使用同一条选择规则。缺失或不匹配的选项不能静默改用默认账号。
+    package func resolve(_ service: Service) throws -> SessionRoute {
+        try checkStructure()
+        let route = selection(for: service)
+        let node = selection(for: service, proxy: true)
+        let channel = endpoints.first { $0.name == route && $0.kind.tool == service }
+        let proxy = endpoints.first { $0.name == node && $0.kind.proxy }
+        guard channel != nil || route == Self.defaultRoute, proxy != nil || node == Self.direct else {
+            throw HubError("所选渠道或代理不存在，请重新选择或恢复默认。")
+        }
+        return try SessionRoute(service: service, channel: channel, proxy: proxy)
+    }
+
+    /// 使用新 UUID 暂存替换的密钥。旧凭据在配置写入成功后才清理，重命名会同步更新已选工具。
+    package func saving(_ draft: Endpoint, replacing original: Endpoint?, replaceKey: Bool, selectNow: Bool) throws
+        -> Self
+    {
+        try checkStructure()
+        try draft.validate()
+        var next = self
+        var item = draft
+        item.address = try item.location().base
+        guard !endpoints.contains(where: { $0.name == item.name && $0.id != original?.id }) else {
+            throw HubError("名称已存在，请换一个名称。")
+        }
+        if let original {
+            guard let index = endpoints.firstIndex(of: original), item.kind.tool == original.kind.tool,
+                item.kind.proxy == original.kind.proxy
+            else { throw HubError("原配置已变化，请重新打开编辑窗口。") }
+            guard item.kind.proxy || replaceKey || item.canReuseKey(from: original) else {
+                throw HubError("地址或认证方式已变化，请重新输入该中转站的密钥。")
             }
-            let settings = [
-                "model_provider=\"orbit\"", "model=" + (try quoted(channel.model)),
-                "model_reasoning_effort=" + (try quoted(channel.effort)),
-                provider + "name=\"Orbit\"", provider + "base_url=" + (try quoted(channel.address)),
-                provider + "env_key=\"ORBIT_PROVIDER_KEY\"", provider + "wire_api=\"responses\"",
-                provider + "requires_openai_auth=false", provider + "request_max_retries=\(channel.retries)",
-                provider + "stream_idle_timeout_ms=\(channel.timeout*1000)",
-            ]
-            arguments = settings.flatMap { ["-c", $0] }
+            item.id = replaceKey ? UUID() : original.id
+            next.endpoints[index] = item
+            next.routes = routes.map { $0 == original.name ? item.name : $0 }
+            next.proxies = proxies.map { $0 == original.name ? item.name : $0 }
+        } else {
+            guard item.kind.proxy || replaceKey else { throw HubError("请填写中转站密钥。") }
+            next.endpoints.append(item)
         }
+        try next.checkStructure()
+        if selectNow, let tool = item.kind.tool { try next.select(item.name, for: tool) }
+        return next
+    }
+
+    package mutating func remove(_ endpoint: Endpoint) {
+        guard endpoints.contains(endpoint) else { return }
+        endpoints.removeAll { $0.id == endpoint.id }
+        routes = routes.map { $0 == endpoint.name ? Self.defaultRoute : $0 }
+        proxies = proxies.map { $0 == endpoint.name ? Self.direct : $0 }
     }
 }

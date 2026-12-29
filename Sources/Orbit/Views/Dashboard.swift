@@ -167,8 +167,9 @@ struct Dashboard: View {
                     .glassControl().help("自定义工作台")
                     .popover(isPresented: $customization, arrowEdge: .bottom) { Personalize(look: $model.look) }
                     if model.section == "渠道与代理" {
-                        Button("添加代理") { model.sheet = .proxy }
-                        Button("添加渠道") { model.sheet = .channel }.glassControl(primary: true)
+                        Button("添加代理") { model.sheet = .proxy }.disabled(model.routeError != nil)
+                        Button("添加中转站") { model.sheet = .channel }.glassControl(primary: true).disabled(
+                            model.routeError != nil)
                     } else if model.section == "用量统计" {
                         Picker("", selection: $model.period) {
                             Text("今日").tag(0)
@@ -292,7 +293,7 @@ struct Dashboard: View {
                     HStack(spacing: 14) {
                         ForEach(Service.allCases) { s in
                             let a = model.accounts.first { $0.service == s && $0.current }
-                            let route = model.routing.routes[Service.allCases.firstIndex(of: s)!]
+                            let route = s == .ag ? "官方工具" : model.routing.selection(for: s)
                             OverviewCard(service: s, account: a, route: route) {
                                 if model.accounts.contains(where: { $0.service == s }) {
                                     model.select(s.rawValue)

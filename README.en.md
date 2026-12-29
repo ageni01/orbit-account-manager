@@ -29,7 +29,11 @@ The first build fetches the pinned Zstandard dependency through Swift Package Ma
 
 Save your work and enroll the active account before switching. Orbit stores login copies for Codex and Antigravity and third-party API keys in macOS Keychain. Local settings, profile folders and backup files may also contain sensitive information. Never attach them to a public issue.
 
-Codex and Claude support custom providers and per-tool HTTP or HTTPS proxies for new sessions launched by Orbit. Pick providers you trust with your prompts and code. Token totals come from available local logs and may differ from billing data.
+## Providers and proxies
+
+Choose a Responses provider for Codex CLI or a Messages gateway for Claude Code. Check the expected request URL, model and authentication method before opening a new terminal from Orbit. An optional HTTP or HTTPS proxy changes how the CLI connects. Selecting a proxy alone leaves billing credentials up to the client.
+
+Orbit passes settings to the new CLI process without intercepting traffic or changing the system proxy. Existing sessions, desktop apps and Antigravity are unaffected. Claude gateway sessions use an isolated configuration directory and skip user, project and local settings. Managed policies still apply. Choose a provider you trust with your code and prompts. Token totals come from local logs and may differ from billing data. [View the routing screen](docs/assets/routes.png) · [Setup guide (中文)](docs/usage.md#渠道与代理)
 
 ## Development
 

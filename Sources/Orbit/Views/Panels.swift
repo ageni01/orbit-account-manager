@@ -12,14 +12,6 @@ struct Inspector: View {
     @State var error = ""
     @State var desktopConfirm = false
     @State var removing = false
-    @State var endpoint = ""
-    @State var kind = Endpoint.Kind.responses
-    @State var secret = ""
-    @State var mapped = ""
-    @State var timeout = 120
-    @State var retries = 2
-    @State var bearer = true
-    @State var effort = "medium"
     var address: String { email.trimmingCharacters(in: .whitespacesAndNewlines) }
     func perform(_ action: () throws -> Void) {
         do {
@@ -201,27 +193,10 @@ struct Inspector: View {
                 }
                 Button(model.busy ? "请稍候…" : "确认切换") { Task { await model.activate(a) } }.disabled(model.busy)
                     .glassControl(primary: true)
-            case .channel: endpointForm(false)
-            case .proxy: endpointForm(true)
-            case .launch(let service):
-                Text("启动 " + (service == .codex ? "Codex CLI" : "Claude Code")).font(.title2.bold())
-                if let i = Service.allCases.firstIndex(of: service) {
-                    Text("渠道 · " + model.routing.routes[i])
-                    Text("网络 · " + model.routing.proxies[i])
-                    if let item = model.routing.endpoints.first(where: { $0.name == model.routing.routes[i] }) {
-                        Text(item.address + "\n" + item.model).textSelection(.enabled)
-                        Text("第三方服务商可能收到你的提示、代码和上下文。请确认信任此地址及工作目录。").foregroundStyle(.orange)
-                    } else {
-                        Text("未指定自定义渠道，将沿用工具本身的配置（包括已有中转设置）。")
-                    }
-                }
-                Button("选择项目并打开终端") {
-                    perform {
-                        try LaunchTicket.open(
-                            service, routing: model.routing,
-                            profile: model.accounts.first { $0.service == service && $0.current })
-                    }
-                }
+            case .channel: EndpointEditor(model: model, proxy: false)
+            case .proxy: EndpointEditor(model: model, proxy: true)
+            case .edit(let item): EndpointEditor(model: model, proxy: item.kind.proxy, original: item)
+            case .launch(let service): LaunchReview(model: model, service: service)
             case .remove(let item):
                 Text("删除“" + item.name + "”？").font(.title2.bold())
                 Text(item.address).textSelection(.enabled)
@@ -229,8 +204,12 @@ struct Inspector: View {
                 Text("将移除该配置和对应密钥，关联选项恢复默认。已运行的进程不受影响。")
                 Button("确认删除", role: .destructive) {
                     perform {
-                        if !item.kind.proxy { try ChannelVault.remove(item.id) }
-                        model.routing.remove(item)
+                        guard model.routing.endpoints.contains(item) else {
+                            throw HubError("配置已变化，请重新选择。")
+                        }
+                        var next = model.routing
+                        next.remove(item)
+                        try model.saveRoutes(next)
                     }
                 }
             case .settings:
@@ -250,51 +229,6 @@ struct Inspector: View {
                 Button("关闭") { model.sheet = nil }.keyboardShortcut(.cancelAction)
             }
         }.textFieldStyle(.roundedBorder).padding(24).frame(width: 500)
-    }
-    func endpointForm(_ proxy: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text(proxy ? "网络代理" : "自定义中转").font(.title2.bold())
-            TextField("名称", text: $alias)
-            Picker("协议", selection: $kind) {
-                ForEach(Endpoint.Kind.allCases.filter { $0.proxy == proxy }, id: \.self) {
-                    Text($0.rawValue).tag($0)
-                }
-            }
-            TextField(proxy ? "http://127.0.0.1:7890" : "完整 Base URL，按服务商要求填写路径", text: $endpoint)
-            if !proxy {
-                TextField("模型 ID", text: $mapped)
-                SecureField("API 密钥 · 保存到 macOS 钥匙串", text: $secret)
-                Stepper("超时 \(timeout) 秒", value: $timeout, in: 5...600, step: 5)
-                if kind == .responses {
-                    Stepper("请求重试 \(retries) 次", value: $retries, in: 0...5)
-                    Picker("推理强度", selection: $effort) {
-                        ForEach(["low", "medium", "high", "xhigh"], id: \.self) { Text($0) }
-                    }
-                } else {
-                    Toggle("Bearer 认证（关闭时使用 x-api-key）", isOn: $bearer)
-                }
-            }
-            Button("保存") {
-                perform {
-                    let entry = Endpoint(
-                        name: alias.trimmingCharacters(in: .whitespacesAndNewlines), kind: kind, address: endpoint,
-                        model: mapped, timeout: timeout, retries: retries, bearer: bearer, effort: effort)
-                    try entry.validate()
-                    guard !model.routing.endpoints.contains(where: { $0.name == entry.name }) else {
-                        throw HubError("名称已存在")
-                    }
-                    if !proxy { try ChannelVault.put(secret, id: entry.id) }
-                    var next = model.routing
-                    next.endpoints.append(entry)
-                    do { try LocalStore.save(next, "routes.json") } catch {
-                        if !proxy { try? ChannelVault.remove(entry.id) }
-                        throw error
-                    }
-                    model.routing = next
-                    secret = ""
-                }
-            }.disabled(kind.proxy != proxy || (!proxy && secret.isEmpty)).glassControl(primary: true)
-        }.onAppear { kind = proxy ? .http : .responses }
     }
 }
 

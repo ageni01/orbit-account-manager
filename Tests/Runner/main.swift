@@ -219,6 +219,10 @@ if CommandLine.arguments.contains("--agy-json") {
 }
 
 try checkMigration()
+try checkRouteAddresses()
+try checkLaunchPlans()
+try checkRouteChanges()
+try await checkRelayAttribution()
 try await checkUsageFiles()
 checkUsagePeriods()
 try await checkCodexChange()

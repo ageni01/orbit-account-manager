@@ -44,18 +44,17 @@ struct QuickMenu: View {
         Text("账号工作台 · 独立版")
         ForEach(Service.allCases) { s in
             Menu(s.rawValue) {
-                let index = Service.allCases.firstIndex(of: s)!
-                Picker("渠道", selection: $model.routing.routes[index]) {
-                    ForEach(model.routing.options(s), id: \.self) { Text($0) }
-                }
                 if s != .ag {
-                    Picker("代理", selection: $model.routing.proxies[index]) {
+                    Picker("渠道", selection: model.selection(for: s)) {
+                        ForEach(model.routing.options(s), id: \.self) { Text($0) }
+                    }.disabled(model.routeError != nil)
+                    Picker("代理", selection: model.selection(for: s, proxy: true)) {
                         ForEach(model.routing.nodes, id: \.self) { Text($0) }
-                    }
+                    }.disabled(model.routeError != nil)
                     Button("启动工具") {
                         open(id: "main")
                         model.sheet = .launch(s)
-                    }
+                    }.disabled(model.routeError != nil)
                 }
                 Divider()
                 ForEach(model.accounts.filter { $0.service == s }) { a in
